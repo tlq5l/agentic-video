@@ -18,9 +18,13 @@ under src/, or one of the config files above; a folder is refused, and so is any
 
 import argparse
 import ast
+import os
+import re
 import subprocess
 import sys
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +112,38 @@ def select_tests(changed):
     return sorted(chosen)
 
 
+NO_TESTS_COLLECTED = 5  # pytest's exit code when every test is deselected
+COUNT = re.compile(r"(\d+) (failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)\b")
+ORDER = ["failed", "passed", "skipped", "deselected", "xfailed", "xpassed", "warning", "error"]
+
+
+def run_pytest(files):
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "-m", MARKER_EXPRESSION, *files],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+
+def run_shards(chosen):
+    """One pytest process per CPU, each with its share of the chosen files; the shards run at the same time."""
+    count = max(1, min(os.cpu_count() or 1, len(chosen)))
+    groups = [chosen[i::count] for i in range(count)]
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(run_pytest, groups))
+
+
+def summary(results):
+    """One pytest-style count line, added up over the shards (each shard prints its own last line)."""
+    totals = Counter()
+    for result in results:
+        last = next((line for line in reversed(result.stdout.splitlines()) if line.strip()), "")
+        for number, word in COUNT.findall(last):
+            totals[word.rstrip("s")] += int(number)
+    return ", ".join(f"{totals[word]} {word}" for word in ORDER if totals[word])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD", help="git ref to diff against (default HEAD)")
@@ -127,11 +163,18 @@ def main(argv=None):
         return 0
 
     started = time.monotonic()
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-x", "-q", "-m", MARKER_EXPRESSION, *chosen], cwd=ROOT
-    )
-    print(f"related_tests: {time.monotonic() - started:.1f} s, exit {result.returncode}")
-    return result.returncode
+    results = run_shards(chosen)
+    elapsed = time.monotonic() - started
+    failed = [r for r in results if r.returncode not in (0, NO_TESTS_COLLECTED)]
+    if failed:
+        for result in results:
+            sys.stdout.write(result.stdout + result.stderr)
+        code = failed[0].returncode
+    else:
+        print(summary(results))
+        code = 0 if any(r.returncode == 0 for r in results) else NO_TESTS_COLLECTED
+    print(f"related_tests: {elapsed:.1f} s, exit {code}")
+    return code
 
 
 if __name__ == "__main__":
