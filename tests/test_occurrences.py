@@ -678,3 +678,30 @@ def test_pure_magenta_reads_magenta_not_purple(tmp_path, monkeypatch):
     purple = call("purple square")
     assert magenta["count"] == 1 and magenta["spans"][0]["start_sec"] == pytest.approx(1.0, abs=0.25)
     assert purple["count"] == 1 and purple["spans"][0]["start_sec"] == pytest.approx(4.0, abs=0.25)
+
+
+def _tmix_blur(src, dst):
+    """Blur over 3 frames and re-encode at crf 26, the same filter generate.py uses for motion blur."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", "tmix=frames=3:weights='1 2 1'",
+                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf", "26", str(dst)], check=True)
+    return dst
+
+
+def test_blurred_outlined_magenta_square_counts_once(tmp_path):
+    """A pure magenta outlined square crosses left to right over 0.5-2.5 s, then is blurred and re-encoded; "magenta outlined square" counts it once."""
+    def paint(d, t):
+        if live(t, (0.5, 2.5)):
+            shape(d, "square", 40 + (W * 0.8 - 40) * (t - 0.5) / 2.0, 120, 16, (255, 0, 255))
+
+    clip = _tmix_blur(make_clip(tmp_path / "magenta_square.mp4", 3, paint, crf="26"), tmp_path / "magenta_square_blur.mp4")
+    assert count(clip, tmp_path, description="magenta outlined square")["count"] == 1
+
+
+def test_blurred_outlined_purple_square_is_not_magenta(tmp_path):
+    """The same blurred crossing drawn in blue-violet (#8a2be2) must not count as a magenta outlined square."""
+    def paint(d, t):
+        if live(t, (0.5, 2.5)):
+            shape(d, "square", 40 + (W * 0.8 - 40) * (t - 0.5) / 2.0, 120, 16, (138, 43, 226))
+
+    clip = _tmix_blur(make_clip(tmp_path / "purple_square.mp4", 3, paint, crf="26"), tmp_path / "purple_square_blur.mp4")
+    assert count(clip, tmp_path, description="magenta outlined square")["count"] == 0
