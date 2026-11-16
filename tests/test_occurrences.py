@@ -650,3 +650,31 @@ def test_two_sample_span_reports_its_travel_direction(tmp_path):
             shape(d, "circle", 80 if t < 1.2 else 180, 90, 25, RED)  # moves 0.31 of the frame width
     result = count(make_clip(tmp_path / "two_samples.mp4", 3, paint), tmp_path, description="red circle")
     assert result["count"] == 1 and result["spans"][0]["travel"] == "left_to_right"
+
+
+def test_pure_magenta_reads_magenta_not_purple(tmp_path, monkeypatch):
+    """Guards the purple/magenta hue line through handle_call: a filled pure magenta (#ff00ff) square sits still over 1.0-3.0 s and a filled blue-violet (#8a2be2, generate.py purple) square over 4.0-6.0 s; "magenta square" counts only the first and "purple square" only the second. PIL stores hue in 255 steps, so pure magenta read 299.3 degrees, under the old 300 line."""
+    from src.core.config import Config
+    from src.executor import mcp_server
+    monkeypatch.setattr(Config, "BASE_CACHE_DIR", tmp_path / "cache")
+
+    def paint(d, t):
+        if 1.0 <= t < 3.0:
+            shape(d, "square", 100, 90, 16, (255, 0, 255), outline=False)
+        if 4.0 <= t < 6.0:
+            shape(d, "square", 220, 90, 16, (138, 43, 226), outline=False)
+
+    clip = make_clip(tmp_path / "magenta.mp4", 7, paint)
+
+    def call(description):
+        for _ in range(600):
+            data = mcp_server.handle_call("count_occurrences", {"source": str(clip), "description": description})["data"]
+            if data["status"] != "in_progress":
+                return data
+            time.sleep(0.5)
+        raise AssertionError("count_occurrences did not finish")
+
+    magenta = call("magenta square")
+    purple = call("purple square")
+    assert magenta["count"] == 1 and magenta["spans"][0]["start_sec"] == pytest.approx(1.0, abs=0.25)
+    assert purple["count"] == 1 and purple["spans"][0]["start_sec"] == pytest.approx(4.0, abs=0.25)
